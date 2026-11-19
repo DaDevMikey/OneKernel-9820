@@ -1,0 +1,21 @@
+/*
+ * SAMSUNG EXYNOS7885 SoC device tree source
+ *
+ * Copyright (c) 2018 Samsung Electronics Co., Ltd.
+ *		http://www.samsung.com
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 as
+ * published by the Free Software Foundation.
+*/
+
+&mali {
+	interactive_info = <260000 94 0>;
+	#include "../exynos/exynos9820-mali_tables.dtsi"
+	gpu_heavy_compute_cpu0_min_clock = <1456000>;
+	gpu_heavy_compute_vk_cpu0_min_clock = <1456000>;
+	gpu_weight_table_idx_0 = <0>;
+	gpu_weight_table_idx_1 = <0>;
+	gpu_dvfs_start_clock = <260000>;
+	gpu_dvfs_bl_config_clock = <156000>;
+};
