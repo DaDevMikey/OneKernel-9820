@@ -4,9 +4,11 @@
  * This file is included inside the Mali node/overlay.
  */
 
-gpu_dvfs_table_size = <12 8>; /*<row col>*/
+gpu_dvfs_table_size = <14 8>; /*<row col>*/
 /*  8 columns           freq    down   up  stay  mif    little  middle   big  */
 gpu_dvfs_table = <
+		  806000    70   84   8  2093000 1456000       0 1820000
+		  754000    68   82   7  2093000 1456000       0 1820000
 		  702000    66   80   7  2093000 1456000       0 1820000
 		  676000    64   78   6  2093000 1456000       0 2080000
 		  650000    62   76   6  2093000 1456000       0 2080000
@@ -20,8 +22,10 @@ gpu_dvfs_table = <
 		  156000    34   54   2   676000       0       0       0
 		  100000    30   50   1   676000       0       0       0  >;
 
-gpu_cl_pmqos_table_size = <12 5>;
+gpu_cl_pmqos_table_size = <14 5>;
 gpu_cl_pmqos_table = <
+	806000 2093000 1456000       0 1820000
+	754000 2093000 1456000       0 1820000
 	702000 2093000 1456000       0 1820000
 	676000 2093000 1456000       0 2080000
 	650000 2093000 1456000       0 2080000
@@ -35,6 +39,6 @@ gpu_cl_pmqos_table = <
 	156000  676000       0       0       0
 	100000  676000       0       0       0  >;
 
-gpu_max_clock = <702000>;
-gpu_max_clock_limit = <702000>;
+gpu_max_clock = <806000>;
+gpu_max_clock_limit = <806000>;
 gpu_min_clock = <100000>;
