@@ -204,6 +204,8 @@ MAKE_ARGS=(
     LLVM_IAS=1
     ARCH=arm64
     O=out
+    KSU_VERSION_OVERRIDE=33355
+    KSU_VERSION_TAG_OVERRIDE=v3.4.2
 )
 
 # Prefer content-addressed compiler cache so rebuilds in fresh checkouts are fast
