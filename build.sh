@@ -207,6 +207,10 @@ MAKE_ARGS=(
     KSU_VERSION_OVERRIDE=33355
     KSU_VERSION_TAG_OVERRIDE=v3.4.2
 )
+# Ensure KernelSU-Next UAPI matches bundled v3.4.2 Manager (UAPI 5)
+if [ -f "$PWD/KernelSU-Next/uapi/supercall.h" ]; then
+    sed -i 's/^#define KERNEL_SU_UAPI_VERSION 4$/#define KERNEL_SU_UAPI_VERSION 5/' "$PWD/KernelSU-Next/uapi/supercall.h"
+fi
 
 # Prefer content-addressed compiler cache so rebuilds in fresh checkouts are fast
 if command -v ccache >/dev/null 2>&1; then
