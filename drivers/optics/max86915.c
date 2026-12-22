@@ -186,6 +186,16 @@
 /* #define CONFIG_HRM_GREEN_BLUE */
 
 #include "max86915.h"
+#include <linux/max86915_powershare.h>
+#include <linux/kobject.h>
+#include <linux/sysfs.h>
+#include <linux/workqueue.h>
+
+extern struct kobject *power_kobj;
+
+/* PowerShare indicator LED currents (LED PA register value). */
+#define PS_LED_BLUE_CURRENT	0x3C	/* LED4 (blue) - standby  */
+#define PS_LED_RED_CURRENT	0x41	/* LED2 (red)  - charging */
 
 static int hrm_debug = 1;
 static int hrm_info;
@@ -4890,6 +4900,240 @@ static void max86915_set_mode(struct max86915_device_data *data,
 	HRM_info("%s - set mode complete, onoff : %d m : %d c : %d\n",
 		__func__, onoff, mode, data->enabled_mode);
 }
+
+#if IS_ENABLED(CONFIG_MAX86915_POWERSHARE_LED)
+/*
+ * PowerShare service-LED indicator. Reuses the SVC LED path; colour is
+ * chosen by which LED current register is left non-zero (LED2 red,
+ * LED4 blue). A real HRM/SDK measurement owns the LEDs and takes
+ * priority, so bail out untouched whenever one is running.
+ */
+int max86915_powershare_led(int state)
+{
+	struct max86915_device_data *data = max86915_data;
+
+	if (!data)
+		return -ENODEV;
+
+	mutex_lock(&data->activelock);
+
+	if (data->enabled_mode != MODE_NONE &&
+	    data->enabled_mode != MODE_SVC_IR) {
+		mutex_unlock(&data->activelock);
+		return -EBUSY;
+	}
+
+	switch (state) {
+	case PS_LED_STANDBY:
+	case PS_LED_CHARGING:
+		if (data->enabled_mode != MODE_SVC_IR)
+			max86915_set_mode(data, PWR_ON, MODE_SVC_IR);
+		if (data->enabled_mode == MODE_SVC_IR)
+			max86915_set_current(0,
+				(state == PS_LED_CHARGING) ? PS_LED_RED_CURRENT : 0,
+				0,
+				(state == PS_LED_STANDBY) ? PS_LED_BLUE_CURRENT : 0);
+		break;
+	case PS_LED_OFF:
+	default:
+		if (data->enabled_mode == MODE_SVC_IR)
+			max86915_set_mode(data, PWR_OFF, MODE_NONE);
+		break;
+	}
+
+	mutex_unlock(&data->activelock);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(max86915_powershare_led);
+
+/*
+ * siliconKRNL: rainbow loop on the rear HRM LEDs.
+ * LED2 = red, LED3 = green, LED4 = blue -> full HSV colour space.
+ * mode 0 = pure rainbow, 1 = pastel sweep (passes through white),
+ * 2 = white breathe.
+ * Controls: /sys/power/hrm_rainbow/{enable,mode,period_ms,step,
+ *           brightness,saturation}
+ */
+#define HRM_RB_MODE_RAINBOW	0
+#define HRM_RB_MODE_PASTEL	1
+#define HRM_RB_MODE_WHITE	2
+#define HRM_RB_SAT_PERIOD	256	/* ticks per half saturation sweep */
+
+static struct delayed_work hrm_rainbow_work;
+static bool hrm_rainbow_on;
+static unsigned int hrm_rainbow_hue;		/* 0..1535 colour wheel */
+static unsigned int hrm_rainbow_tick;
+static unsigned int hrm_rainbow_mode = HRM_RB_MODE_PASTEL;
+static unsigned int hrm_rainbow_period = 10;	/* ms per step  */
+static unsigned int hrm_rainbow_step = 4;	/* hue per step */
+static unsigned int hrm_rainbow_bright = 0x60;	/* peak LED PA  */
+static unsigned int hrm_rainbow_sat = 255;	/* 0 = white, 255 = pure */
+
+/* triangle wave 0..255 with the given half period */
+static unsigned int hrm_rb_tri(unsigned int x, unsigned int half)
+{
+	unsigned int m = x % (2 * half);
+
+	return (m < half) ? (m * 255) / half : ((2 * half - m) * 255) / half;
+}
+
+/* h 0..1535, s 0..255 (0 = white), v 0..255 */
+static void hrm_rainbow_hsv(unsigned int h, unsigned int s, unsigned int v,
+			    u8 *r, u8 *g, u8 *b)
+{
+	unsigned int seg = (h / 256) % 6;
+	unsigned int f = h % 256;
+	unsigned int pp = (v * (255 - s)) / 255;
+	unsigned int qq = (v * (255 - (s * f) / 255)) / 255;
+	unsigned int tt = (v * (255 - (s * (255 - f)) / 255)) / 255;
+
+	switch (seg) {
+	case 0: *r = v;  *g = tt; *b = pp; break;
+	case 1: *r = qq; *g = v;  *b = pp; break;
+	case 2: *r = pp; *g = v;  *b = tt; break;
+	case 3: *r = pp; *g = qq; *b = v;  break;
+	case 4: *r = tt; *g = pp; *b = v;  break;
+	default:*r = v;  *g = pp; *b = qq; break;
+	}
+}
+
+static void hrm_rainbow_worker(struct work_struct *work)
+{
+	struct max86915_device_data *data = max86915_data;
+	unsigned int s, v;
+	u8 r = 0, g = 0, b = 0;
+
+	if (!data || !hrm_rainbow_on)
+		return;
+
+	mutex_lock(&data->activelock);
+	if (data->enabled_mode == MODE_NONE ||
+	    data->enabled_mode == MODE_SVC_IR) {
+		if (data->enabled_mode != MODE_SVC_IR)
+			max86915_set_mode(data, PWR_ON, MODE_SVC_IR);
+		if (data->enabled_mode == MODE_SVC_IR) {
+			v = hrm_rainbow_bright;
+			switch (hrm_rainbow_mode) {
+			case HRM_RB_MODE_PASTEL:
+				/* saturation breathes: pure colour <-> white */
+				s = hrm_rb_tri(hrm_rainbow_tick,
+					       HRM_RB_SAT_PERIOD);
+				break;
+			case HRM_RB_MODE_WHITE:
+				s = 0;
+				v = (hrm_rainbow_bright *
+				     (48 + (hrm_rb_tri(hrm_rainbow_tick,
+					HRM_RB_SAT_PERIOD) * 207) / 255)) / 255;
+				break;
+			default:
+				s = hrm_rainbow_sat;
+				break;
+			}
+			hrm_rainbow_hsv(hrm_rainbow_hue, s, v, &r, &g, &b);
+			max86915_set_current(0, r, g, b);
+			hrm_rainbow_hue =
+				(hrm_rainbow_hue + hrm_rainbow_step) % 1536;
+			hrm_rainbow_tick++;
+		}
+	}
+	mutex_unlock(&data->activelock);
+
+	if (hrm_rainbow_on)
+		schedule_delayed_work(&hrm_rainbow_work,
+				      msecs_to_jiffies(hrm_rainbow_period));
+}
+
+static void hrm_rainbow_set(bool on)
+{
+	struct max86915_device_data *data = max86915_data;
+
+	if (on == hrm_rainbow_on)
+		return;
+	hrm_rainbow_on = on;
+
+	if (on) {
+		schedule_delayed_work(&hrm_rainbow_work, 0);
+		pr_info("siliconKRNL: hrm_rainbow ON (mode %u)\n",
+			hrm_rainbow_mode);
+		return;
+	}
+
+	cancel_delayed_work_sync(&hrm_rainbow_work);
+	if (data) {
+		mutex_lock(&data->activelock);
+		if (data->enabled_mode == MODE_SVC_IR) {
+			max86915_set_current(0, 0, 0, 0);
+			max86915_set_mode(data, PWR_OFF, MODE_NONE);
+		}
+		mutex_unlock(&data->activelock);
+	}
+	pr_info("siliconKRNL: hrm_rainbow OFF\n");
+}
+
+#define HRM_RB_TUNABLE(nm, var, lo, hi)					\
+static ssize_t hrm_rb_##nm##_show(struct kobject *k,			\
+		struct kobj_attribute *a, char *buf)			\
+{									\
+	return sprintf(buf, "%u\n", var);				\
+}									\
+static ssize_t hrm_rb_##nm##_store(struct kobject *k,			\
+		struct kobj_attribute *a, const char *buf, size_t n)	\
+{									\
+	unsigned int v;							\
+	if (kstrtouint(buf, 0, &v) || v < (lo) || v > (hi))		\
+		return -EINVAL;						\
+	var = v;							\
+	return n;							\
+}									\
+static struct kobj_attribute hrm_rb_##nm##_attr =			\
+	__ATTR(nm, 0644, hrm_rb_##nm##_show, hrm_rb_##nm##_store)
+
+HRM_RB_TUNABLE(period_ms, hrm_rainbow_period, 5, 5000);
+HRM_RB_TUNABLE(step, hrm_rainbow_step, 1, 256);
+HRM_RB_TUNABLE(brightness, hrm_rainbow_bright, 1, 255);
+HRM_RB_TUNABLE(saturation, hrm_rainbow_sat, 0, 255);
+HRM_RB_TUNABLE(mode, hrm_rainbow_mode, 0, 2);
+
+static ssize_t hrm_rb_enable_show(struct kobject *k,
+		struct kobj_attribute *a, char *buf)
+{
+	return sprintf(buf, "%d\n", hrm_rainbow_on ? 1 : 0);
+}
+static ssize_t hrm_rb_enable_store(struct kobject *k,
+		struct kobj_attribute *a, const char *buf, size_t n)
+{
+	unsigned int v;
+
+	if (kstrtouint(buf, 0, &v))
+		return -EINVAL;
+	hrm_rainbow_set(!!v);
+	return n;
+}
+static struct kobj_attribute hrm_rb_enable_attr =
+	__ATTR(enable, 0644, hrm_rb_enable_show, hrm_rb_enable_store);
+
+static struct attribute *hrm_rb_attrs[] = {
+	&hrm_rb_enable_attr.attr,
+	&hrm_rb_mode_attr.attr,
+	&hrm_rb_period_ms_attr.attr,
+	&hrm_rb_step_attr.attr,
+	&hrm_rb_brightness_attr.attr,
+	&hrm_rb_saturation_attr.attr,
+	NULL,
+};
+static struct attribute_group hrm_rb_group = { .attrs = hrm_rb_attrs };
+static struct kobject *hrm_rb_kobj;
+
+static int __init hrm_rainbow_init(void)
+{
+	INIT_DELAYED_WORK(&hrm_rainbow_work, hrm_rainbow_worker);
+	hrm_rb_kobj = kobject_create_and_add("hrm_rainbow", power_kobj);
+	if (hrm_rb_kobj && sysfs_create_group(hrm_rb_kobj, &hrm_rb_group))
+		pr_err("siliconKRNL: hrm_rainbow sysfs failed\n");
+	return 0;
+}
+late_initcall(hrm_rainbow_init);
+#endif /* CONFIG_MAX86915_POWERSHARE_LED */
 
 /* hrm input enable/disable sysfs */
 static ssize_t max86915_enable_show(struct device *dev,

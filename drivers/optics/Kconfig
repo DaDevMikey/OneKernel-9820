@@ -31,6 +31,15 @@ config SENSORS_MAX86915
 	  This driver can also be built as a module.  If so, the module
 	  will be called max86915.
 
+config MAX86915_POWERSHARE_LED
+	bool "PowerShare indicator + rainbow loop on the rear HRM LEDs"
+	default n
+	depends on SENSORS_MAX86915=y && BATTERY_SAMSUNG_V2=y
+	help
+	  Drive the rear HRM LEDs as a Wireless PowerShare status indicator
+	  (blue waiting, red charging), plus a siliconKRNL rainbow loop at
+	  /sys/power/hrm_rainbow/. Both drivers must be built-in (=y).
+
 config SENSORS_TCS3407
 	tristate "AMS TCS3407 MoBeam, RemCon, ALS, Proximity, Color, Flicker sensor"
 	depends on I2C && SYSFS
